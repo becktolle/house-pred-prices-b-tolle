@@ -1,0 +1,166 @@
+---
+title: "In-Class Kaggle House Prediction Project"
+author: "Beck Tolle"
+date: 'Last compiled: `r format(Sys.time(), "%b %d, %Y")`'
+output:
+  slidy_presentation: default
+  ioslides_presentation: default
+  beamer_presentation: default
+---
+
+```{r setup, include=FALSE, warning = FALSE, message = FALSE}
+library(tidyverse)
+knitr::opts_chunk$set(echo = FALSE)
+# You will want to have all of your data munging and models done either in this code chunk or in another code chunk where the code and output are hidden.
+housedata <- read.csv("housedata.csv", colClasses = c(id = "character", date = "character",yr_built = "character", zipcode = "factor", grade = "factor"))
+
+housedata$date <- as.Date(housedata$date, "%Y%m%d")
+housedata$waterfront <- factor(housedata$waterfront, labels = c("No", "Yes"))
+housedata$condition <- factor(housedata$condition, labels = c("poor", "fair", "average", "good", "very good"))
+housedata$yr_renovated <- ifelse(housedata$yr_renovated == 0, housedata$yr_built, housedata$yr_renovated)
+housedata$yr_built <- as.Date(ISOdate(housedata$yr_built, 9, 1)) # Complete Year, Sept 1
+housedata$yr_renovated <- as.Date(ISOdate(housedata$yr_renovated, 9, 1)) # Last renovated Year,Sept 1
+housedata <- housedata[, -1]
+attach(housedata)
+# Test Data Set (only use this for predictions)
+
+#### Perform same steps with test set
+housedataT <- read.csv("housedataTEST.csv",colClasses = c(id = "character", date = "character",yr_built = "character", zipcode = "factor", grade = "factor"))
+
+housedataT$date <- as.Date(housedataT$date, "%Y%m%d")
+housedataT$waterfront <- factor(housedataT$waterfront, labels = c("No", "Yes"))
+housedataT$condition <- factor(housedataT$condition, labels = c("poor", "fair", "average", "good", "very good"))
+housedataT$yr_renovated <- ifelse(housedataT$yr_renovated == 0, housedataT$yr_built, housedataT$yr_renovated)
+housedataT$yr_built <- as.Date(ISOdate(housedataT$yr_built, 9, 1)) # Complete Year, Sept 1
+housedataT$yr_renovated <- as.Date(ISOdate(housedataT$yr_renovated, 9, 1)) # Last renovated Year, Sept 1
+housedataT <- housedataT[, -1]
+attach(housedataT)
+
+
+
+```
+
+## [King County House Prices](https://www.kaggle.com/t/4dff472742a04734b3e3c7b2d8b5492a)
+
+- Started by going through data
+- I was worried about date and zipcode categories
+- Didn't have enough evidence, so went through with a simple linear model.
+
+## Model 1
+
+```{r, include=FALSE, warning = FALSE, message = FALSE}
+model1 <- lm(data=housedata, price~.)
+summary(model1)
+model1
+kaggledemoRMSE <- 366547.25147
+model1RMSE <- sqrt(mean(model1$residuals^2))
+model1RMSE
+model1RMSE < kaggledemoRMSE
+```
+- I ran my simple linear model and calculated the RMSE.
+- The RMSE was 149748.18, much lower than expected.
+- I decided to continue using linear models due to this.
+```{r, echo=FALSE}
+model1$call
+```
+
+## Outliers and Extraneous data. 
+
+- My model suggested that the zipcode column didn't seem statistically significant. 
+- Running `plot(model1)` also revealed some outliers. 
+- Removing the zipcode column gave a worse RMSE using the `housedata` data set.
+- Removing the outliers gave a worse RMSE using the `housedataTEST` set.
+```{r, echo=FALSE, fig.dim= c(6, 3)}
+plot(model1, which=1)
+```
+```{r, include=FALSE, warning = FALSE, message = FALSE}
+library(tidyverse)
+housedata2 <- housedata[-c(5840, 3137, 1149),]
+housedata3 <- housedata %>%
+  select(-zipcode, -grade)
+model2 <- lm(data=housedata2, price~.)
+model2RMSE <- sqrt(mean(model2$residuals^2))
+model3 <- lm(data=housedata3, price~.)
+model3RMSE <- sqrt(mean(model3$residuals^2))
+```
+
+## Checking variables
+
+- I was hesitant to do more interactions, but decided to test each variable to see if any needed linearization.
+- None did, so my best model currently was still the basic linear model.
+- I also tried a PCR regression, but it gave a lackluster RMSE as well.
+
+```{r, include=FALSE, warning = FALSE, message = FALSE}
+modelbed <- lm(data=housedata, price~bedrooms)
+library(pls)
+model4 <- pcr(price~., data=housedata, scale=TRUE, validation="CV")
+model4
+```
+
+```{r, echo=FALSE, fig.height=3}
+plot(modelbed, which=1)
+```
+
+## Caret
+
+- Next I introduced caret into my linear regression.
+- I ran models using the `cv` method and the `boot` method
+-`cv` worked better.
+```{r, include=FALSE, warning = FALSE, message = FALSE}
+library(glmnet)
+library(Matrix)
+library(caret)
+ctrl <- trainControl(method = "cv", number = 10)
+
+model6 <- train(price~., data=housedata, method= "lm", trControl=ctrl)
+```
+```{r, echo=FALSE}
+model6$call
+```
+
+## Machine Learning
+
+- Frustrated by the results of caret, I followed a machine learning tutorial.
+- I used the parsnip library.
+- I also used a random forest model, with a random sample of 13 predictors at each split and 2000 trees.
+- This gave the best RMSE so far.
+```{r, include=FALSE, warning = FALSE, message = FALSE}
+
+# load the relevant tidymodels libraries
+library(tidymodels)
+library(tidyverse)
+library(workflows)
+library(tune)
+set.seed(234589)
+hdr_split <- initial_split(housedata, prop = 3/4)
+hdr_split
+hdr_train <- training(hdr_split)
+hdr_test <- testing(hdr_split)
+hdr_cv <- vfold_cv(hdr_train)
+hdr_recipe <- 
+  recipe(price~., data=housedata) %>%
+  step_normalize(all_numeric_predictors()) %>%
+  step_impute_knn(all_predictors())
+lr_model <- 
+rand_forest(mtry = 13, trees = 2000) %>%
+  set_engine("ranger", importance = "impurity") %>%
+  set_mode("regression") 
+
+rf_workflow <- workflow() %>%
+  add_recipe(hdr_recipe) %>%
+  add_model(lr_model)
+rf_fit <- rf_workflow %>%
+  last_fit(hdr_split)
+rf_fit
+test_performance <- rf_fit %>% collect_metrics()
+final_model <- fit(rf_workflow, housedata)
+```
+```{r, echo=FALSE}
+test_performance
+```
+
+## Conclusion
+- I was nervous about not doing many interactions.
+- Ended up working in my favor.
+- Random trees worked well but was computationally very expensive.
+
